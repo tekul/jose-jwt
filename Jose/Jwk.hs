@@ -41,6 +41,7 @@ import           Data.ByteString (ByteString)
 import qualified Data.ByteString as B
 import           Data.Maybe (isNothing, fromMaybe)
 import           Data.Text (Text)
+import qualified Data.Text as T
 import qualified Data.Text.Encoding as TE
 import           GHC.Generics (Generic)
 
@@ -522,6 +523,7 @@ createJwk J {..} = case kty of
     Ec  -> do
         crv' <- note "crv is required for an elliptic curve key" crv
         (crv'', c) <- note "crv must be a valid EC curve name" (ecCurve crv')
+        mapM_ (uncurry (checkEcLength crv'')) [("x", x), ("y", y), ("d", d)]
         ecPt <- ecPoint
         unless (isNothing (sequence [n, e, p, q, dp, dq, qi])) (Left "RSA parameters can't be set for an elliptic curve key")
         case d of
@@ -530,6 +532,9 @@ createJwk J {..} = case kty of
   where
     checkNoEc = unless (isNothing crv) (Left "Elliptic curve type can't be set for an RSA key") >>
        unless (isNothing (sequence [x, y])) (Left "Elliptic curve coordinates can't be set for an RSA key")
+    checkEcLength c name = mapM_ $ \(JwkBytes b) ->
+        unless (B.length b == ecOctetLength c) $ Left $ concat
+            ["EC ", name, " must be ", show (ecOctetLength c), " octets for ", T.unpack (ecCurveName c)]
     createOkpKey f ba = case f ba of
        CryptoPassed k_ -> Right k_
        _ -> Left "Invalid OKP key data"

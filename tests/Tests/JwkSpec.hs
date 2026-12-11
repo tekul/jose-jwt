@@ -9,12 +9,14 @@ import Test.HUnit hiding (Test)
 import Data.Aeson
 import Data.Aeson.Types (parseMaybe)
 #if MIN_VERSION_aeson(2,0,0)
+import qualified Data.Aeson.Key as Key
 import qualified Data.Aeson.KeyMap as KM
 #else
 import qualified Data.HashMap.Strict as H
 #endif
 import qualified Data.ByteString as BS
 import qualified Data.ByteString.Char8 as B
+import Data.List (isInfixOf)
 import Data.Text (Text)
 import qualified Data.Text.Encoding as TE
 import Data.Word (Word64)
@@ -23,7 +25,7 @@ import Crypto.PubKey.ECC.ECDSA
 import Crypto.PubKey.ECC.Prim (pointBaseMul)
 import Crypto.PubKey.ECC.Types
 import Crypto.Random (drgNewTest, withDRG)
-import Test.QuickCheck (Gen, choose, elements, forAll, frequency, property, (===), (.&&.))
+import Test.QuickCheck (Gen, choose, counterexample, elements, forAll, frequency, property, (===), (.&&.))
 
 import Jose.Jwt (defJwsHdr, JwsHeader(..), JwtError, KeyId(..))
 import Jose.Jwk
@@ -151,6 +153,16 @@ spec = do
                     .&&. decode (encode (ecPublicJwk k)) === Just (ecPublicJwk k)
         it "encodes leading zero bytes in x and d" $
             Just (toJSON (ecPrivateJwk goldenEcKey)) @?= decodeStrict goldenEcJson
+
+#if MIN_VERSION_aeson(2,0,0)
+    describe "EC JWK decoding" $
+        it "rejects x, y or d one byte off the curve's octet length" $ property $
+            forAll genEcKey $ \k@(c, _) -> forAll (elements ["x", "y", "d"]) $ \field grow ->
+                let expected = "EC " ++ field ++ " must be " ++ show (curveOctets c) ++ " octets"
+                in  case fromJSON (resizeMember field grow (ecPrivateJwk k)) :: Result Jwk of
+                        Error msg -> counterexample msg (expected `isInfixOf` msg)
+                        Success j -> counterexample ("decoded " ++ show j) False
+#endif
   where
     showCov x = showList [x] `seq` showsPrec 1 x `seq` show x `seq` True
 
@@ -185,6 +197,21 @@ ecFieldLengths jwk = do
     traverse fieldLength (fields :: [Text])
   where
     fieldLength t = either (const Nothing) (Just . BS.length) (B64.decode (TE.encodeUtf8 t) :: Either JwtError BS.ByteString)
+
+#if MIN_VERSION_aeson(2,0,0)
+-- | JWK JSON with one base64 member a byte longer or shorter than encoded.
+resizeMember :: String -> Bool -> Jwk -> Value
+resizeMember field grow jwk = case toJSON jwk of
+    Object o -> Object (maybe o (\v -> KM.insert key (resize v) o) (KM.lookup key o))
+    v        -> v
+  where
+    key = Key.fromString field
+    resize (String t) = case B64.decode (TE.encodeUtf8 t) :: Either JwtError BS.ByteString of
+        Right b -> String (TE.decodeUtf8 (B64.encode (change b)))
+        Left _  -> String t
+    resize v = v
+    change b = if grow then BS.snoc b 0 else BS.drop 1 b
+#endif
 
 -- | P-256 key whose @x@ and @d@ both start with a zero byte.
 goldenEcKey :: (EcCurve, KeyPair)

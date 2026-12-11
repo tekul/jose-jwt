@@ -2,6 +2,8 @@
 ------
 
 * Update `crypton` version to >= 1.1.0 and replace the `memory` package with the `ram` package to match `crypton` changes.
+* EC JWKs now encode `x`, `y`, and `d` zero-padded to the full octet length for the curve, as RFC 7518 requires. Previously, values with leading zero bytes were encoded short.
+* Breaking: decoding an EC JWK now fails if `x`, `y`, or `d` isn't the full octet length for its curve. Keys with short values written by earlier versions of this library will no longer load.
 
 0.10.0
 ------
