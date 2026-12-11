@@ -168,7 +168,7 @@ spec = do
 
 -- | EC key pair on a supported curve, mixing full-size and small private scalars.
 --
--- Small scalars force a short @d@, which the unpadded encoding used to drop bytes from.
+-- Small scalars give a @d@ with leading zero bytes.
 genEcKey :: Gen (EcCurve, KeyPair)
 genEcKey = do
     (c, name) <- elements [(P_256, SEC_p256r1), (P_384, SEC_p384r1), (P_521, SEC_p521r1)]
@@ -196,7 +196,10 @@ ecFieldLengths jwk = do
     fields <- parseMaybe (withObject "Jwk" (\o -> traverse (o .:) ["x", "y", "d"])) (toJSON jwk)
     traverse fieldLength (fields :: [Text])
   where
-    fieldLength t = either (const Nothing) (Just . BS.length) (B64.decode (TE.encodeUtf8 t) :: Either JwtError BS.ByteString)
+    fieldLength = either (const Nothing) (Just . BS.length) . decodeB64
+
+    decodeB64 :: Text -> Either JwtError BS.ByteString
+    decodeB64 = B64.decode . TE.encodeUtf8
 
 #if MIN_VERSION_aeson(2,0,0)
 -- | JWK JSON with one base64 member a byte longer or shorter than encoded.
