@@ -202,6 +202,13 @@ ecCurveName c = case c of
     P_384 -> "P-384"
     P_521 -> "P-521"
 
+-- | Octet length of a coordinate or private scalar on the curve.
+ecOctetLength :: EcCurve -> Int
+ecOctetLength c = case c of
+    P_256 -> 32
+    P_384 -> 48
+    P_521 -> 66
+
 jwkId :: Jwk -> Maybe KeyId
 jwkId key = case key of
     Ed25519PrivateJwk _ _ keyId -> keyId
@@ -377,8 +384,8 @@ instance ToJSON Jwk where
 
         EcPublicJwk pubKey mId mUse mAlg c -> toJSON $ defJwk
             { kty = Ec
-            , x   = fst (ecPoint pubKey)
-            , y   = snd (ecPoint pubKey)
+            , x   = fst (ecPoint c pubKey)
+            , y   = snd (ecPoint c pubKey)
             , kid = mId
             , use = mUse
             , alg = mAlg
@@ -387,9 +394,9 @@ instance ToJSON Jwk where
 
         EcPrivateJwk kp mId mUse mAlg c -> toJSON $ defJwk
             { kty = Ec
-            , x   = fst (ecPoint (ECDSA.toPublicKey kp))
-            , y   = snd (ecPoint (ECDSA.toPublicKey kp))
-            , d   = i2b (ECDSA.private_d (ECDSA.toPrivateKey kp))
+            , x   = fst (ecPoint c (ECDSA.toPublicKey kp))
+            , y   = snd (ecPoint c (ECDSA.toPublicKey kp))
+            , d   = Just (ecBytes c (ECDSA.private_d (ECDSA.toPrivateKey kp)))
             , kid = mId
             , use = mUse
             , alg = mAlg
@@ -400,8 +407,9 @@ instance ToJSON Jwk where
       where
         i2b 0 = Nothing
         i2b i = Just . JwkBytes . i2osp $ i
-        ecPoint pk = case ECDSA.public_q pk of
-            ECC.Point xi yi -> (i2b xi, i2b yi)
+        ecBytes c = JwkBytes . i2ospOf_ (ecOctetLength c)
+        ecPoint c pk = case ECDSA.public_q pk of
+            ECC.Point xi yi -> (Just (ecBytes c xi), Just (ecBytes c yi))
             _             -> (Nothing, Nothing)
 
         createPubData pubKey mId mUse mAlg = defJwk
