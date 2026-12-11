@@ -7,21 +7,30 @@ import Test.Hspec
 import Test.HUnit hiding (Test)
 
 import Data.Aeson
+import Data.Aeson.Types (parseMaybe)
 #if MIN_VERSION_aeson(2,0,0)
+import qualified Data.Aeson.Key as Key
 import qualified Data.Aeson.KeyMap as KM
 #else
 import qualified Data.HashMap.Strict as H
 #endif
+import qualified Data.ByteString as BS
 import qualified Data.ByteString.Char8 as B
+import Data.List (isInfixOf)
+import Data.Text (Text)
+import qualified Data.Text.Encoding as TE
 import Data.Word (Word64)
 import qualified Data.Vector as V
 import Crypto.PubKey.ECC.ECDSA
+import Crypto.PubKey.ECC.Prim (pointBaseMul)
 import Crypto.PubKey.ECC.Types
 import Crypto.Random (drgNewTest, withDRG)
+import Test.QuickCheck (Gen, choose, counterexample, elements, forAll, frequency, property, (===), (.&&.))
 
-import Jose.Jwt (defJwsHdr, JwsHeader(..), KeyId(..))
+import Jose.Jwt (defJwsHdr, JwsHeader(..), JwtError, KeyId(..))
 import Jose.Jwk
 import Jose.Jwa
+import qualified Jose.Internal.Base64 as B64
 
 spec :: Spec
 spec = do
@@ -133,5 +142,85 @@ spec = do
         it "keys have supplied use" $ do
             jwkUse kPr  @?= Just Sig
             jwkUse kPub @?= Just Sig
+
+    describe "EC JWK encoding" $ do
+        it "pads x, y and d to the curve's octet length" $ property $
+            forAll genEcKey $ \k@(c, _) ->
+                ecFieldLengths (ecPrivateJwk k) === Just (replicate 3 (curveOctets c))
+        it "round-trips private and public keys" $ property $
+            forAll genEcKey $ \k ->
+                decode (encode (ecPrivateJwk k)) === Just (ecPrivateJwk k)
+                    .&&. decode (encode (ecPublicJwk k)) === Just (ecPublicJwk k)
+        it "encodes leading zero bytes in x and d" $
+            Just (toJSON (ecPrivateJwk goldenEcKey)) @?= decodeStrict goldenEcJson
+
+#if MIN_VERSION_aeson(2,0,0)
+    describe "EC JWK decoding" $
+        it "rejects x, y or d one byte off the curve's octet length" $ property $
+            forAll genEcKey $ \k@(c, _) -> forAll (elements ["x", "y", "d"]) $ \field grow ->
+                let expected = "EC " ++ field ++ " must be " ++ show (curveOctets c) ++ " octets"
+                in  case fromJSON (resizeMember field grow (ecPrivateJwk k)) :: Result Jwk of
+                        Error msg -> counterexample msg (expected `isInfixOf` msg)
+                        Success j -> counterexample ("decoded " ++ show j) False
+#endif
   where
     showCov x = showList [x] `seq` showsPrec 1 x `seq` show x `seq` True
+
+-- | EC key pair on a supported curve, mixing full-size and small private scalars.
+--
+-- Small scalars give a @d@ with leading zero bytes.
+genEcKey :: Gen (EcCurve, KeyPair)
+genEcKey = do
+    (c, name) <- elements [(P_256, SEC_p256r1), (P_384, SEC_p384r1), (P_521, SEC_p521r1)]
+    let curve = getCurveByName name
+        order = ecc_n (common_curve curve)
+    d <- frequency [(3, choose (1, order - 1)), (1, choose (1, 2 ^ (64 :: Int)))]
+    pure (c, KeyPair curve (pointBaseMul curve d) d)
+
+ecPrivateJwk :: (EcCurve, KeyPair) -> Jwk
+ecPrivateJwk (c, kp) = EcPrivateJwk kp Nothing (Just Sig) Nothing c
+
+ecPublicJwk :: (EcCurve, KeyPair) -> Jwk
+ecPublicJwk (c, kp) = EcPublicJwk (toPublicKey kp) Nothing (Just Sig) Nothing c
+
+-- | Octet lengths RFC 7518 requires for EC coordinates and private scalars.
+curveOctets :: EcCurve -> Int
+curveOctets c = case c of
+    P_256 -> 32
+    P_384 -> 48
+    P_521 -> 66
+
+-- | Decoded byte lengths of a JWK's @x@, @y@ and @d@ members.
+ecFieldLengths :: Jwk -> Maybe [Int]
+ecFieldLengths jwk = do
+    fields <- parseMaybe (withObject "Jwk" (\o -> traverse (o .:) ["x", "y", "d"])) (toJSON jwk)
+    traverse fieldLength (fields :: [Text])
+  where
+    fieldLength = either (const Nothing) (Just . BS.length) . decodeB64
+
+    decodeB64 :: Text -> Either JwtError BS.ByteString
+    decodeB64 = B64.decode . TE.encodeUtf8
+
+#if MIN_VERSION_aeson(2,0,0)
+-- | JWK JSON with one base64 member a byte longer or shorter than encoded.
+resizeMember :: String -> Bool -> Jwk -> Value
+resizeMember field grow jwk = case toJSON jwk of
+    Object o -> Object (maybe o (\v -> KM.insert key (resize v) o) (KM.lookup key o))
+    v        -> v
+  where
+    key = Key.fromString field
+    resize (String t) = case B64.decode (TE.encodeUtf8 t) :: Either JwtError BS.ByteString of
+        Right b -> String (TE.decodeUtf8 (B64.encode (change b)))
+        Left _  -> String t
+    resize v = v
+    change b = if grow then BS.snoc b 0 else BS.drop 1 b
+#endif
+
+-- | P-256 key whose @x@ and @d@ both start with a zero byte.
+goldenEcKey :: (EcCurve, KeyPair)
+goldenEcKey = (P_256, KeyPair curve (pointBaseMul curve 379) 379)
+  where
+    curve = getCurveByName SEC_p256r1
+
+goldenEcJson :: B.ByteString
+goldenEcJson = "{\"kty\":\"EC\",\"crv\":\"P-256\",\"use\":\"sig\",\"x\":\"AFVDiUrz0A7X10Cr29dclrBod7eH219w7qeLkKjXwAo\",\"y\":\"u0yFo9jqKe-q-iRAaRLdhNWxTcMr9lbvbGvVil2UP5I\",\"d\":\"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAXs\"}"

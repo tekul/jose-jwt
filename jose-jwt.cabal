@@ -79,6 +79,7 @@ Test-suite tests
                     , hspec >= 1.6
                     , HUnit >= 1.2
                     , QuickCheck >= 2.4
+                    , text
   Ghc-options:        -Wall -rtsopts -fno-warn-missing-signatures
   Hs-source-dirs:     tests
   Main-is:            tests.hs
